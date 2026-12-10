@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Control de acceso</title>
+<style>
+  :root { --navy:#0B2545; --navy2:#13315C; --green:#1B9E5A; --green-d:#13804A; --line:#D5DCE6; --muted:#5B6B80; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; padding:0; background:transparent; font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color:var(--navy); }
+  .wrap { max-width: 520px; margin: 0 auto; padding: 4px 4px 8px; }
+  label { display:block; font-weight:700; font-size:1.05rem; margin: 6px 0 8px; }
+  input#pin {
+    width:100%; font-size:2rem; letter-spacing:.45em; text-align:center; padding:14px 10px;
+    border:2px solid var(--line); border-radius:14px; background:#fff; color:var(--navy);
+  }
+  input#pin:focus { outline:none; border-color:var(--navy2); box-shadow:0 0 0 3px rgba(19,49,92,.18); }
+  .btn {
+    display:block; width:100%; min-height:76px; margin-top:14px; border:0; border-radius:16px;
+    font-size:1.35rem; font-weight:800; letter-spacing:.03em; color:#fff; cursor:pointer;
+    -webkit-tap-highlight-color: transparent; touch-action: manipulation;
+  }
+  .btn.in  { background:var(--green); }
+  .btn.in:active:not(:disabled)  { background:var(--green-d); }
+  .btn.out { background:var(--navy); }
+  .btn.out:active:not(:disabled) { background:var(--navy2); }
+  .btn:disabled { opacity:.55; cursor:not-allowed; }
+  .gps { margin-top:16px; font-size:1.02rem; color:var(--muted); display:flex; align-items:center; gap:8px; }
+  .dot { width:12px; height:12px; border-radius:50%; background:#9AA7B8; flex:none; }
+  .dot.ok { background:var(--green); } .dot.bad { background:#C0392B; }
+  .gps b { color:var(--navy); }
+  #msg { margin-top:8px; min-height:0; font-size:1rem; font-weight:600; }
+  #msg.info { color:var(--navy2); } #msg.err { color:#B03A2E; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <label for="pin">PIN personal</label>
+  <input id="pin" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="one-time-code"
+         maxlength="12" placeholder="••••••••" aria-label="PIN personal">
+  <button id="btn-in"  class="btn in"  type="button">REGISTRAR ENTRADA</button>
+  <button id="btn-out" class="btn out" type="button">REGISTRAR SALIDA</button>
+  <div class="gps"><span id="dot" class="dot"></span><span>Estado del GPS: <b id="gps">Comprobando…</b></span></div>
+  <div id="msg" role="status" aria-live="polite"></div>
+</div>
+
+<script>
+(function () {
+  "use strict";
+  // ---- Protocolo de componentes de Streamlit (v1), sin dependencias ----
+  function post(type, data) {
+    window.parent.postMessage(Object.assign({ isStreamlitMessage: true, type: type }, data || {}), "*");
+  }
+  function setValue(v) { post("streamlit:setComponentValue", { value: v, dataType: "json" }); }
+  var lastHeight = 0;
+  function fitHeight() {   // se mide el contenedor propio (no el documento) para evitar un bucle de crecimiento
+    var h = Math.ceil(document.querySelector(".wrap").getBoundingClientRect().height) + 12;
+    if (h !== lastHeight) { lastHeight = h; post("streamlit:setFrameHeight", { height: h }); }
+  }
+
+  var $ = function (id) { return document.getElementById(id); };
+  var pinEl = $("pin"), btnIn = $("btn-in"), btnOut = $("btn-out"), msgEl = $("msg");
+  var maxAccuracy = 50, resetToken = null, pending = null, pendingTimer = null;
+
+  function showMsg(text, cls) { msgEl.textContent = text || ""; msgEl.className = cls || ""; fitHeight(); }
+  function lock(on) { btnIn.disabled = btnOut.disabled = on; }
+  function uuid() {
+    if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+    var b = new Uint8Array(16); crypto.getRandomValues(b);
+    b[6] = (b[6] & 0x0f) | 0x40; b[8] = (b[8] & 0x3f) | 0x80;
+    var h = Array.prototype.map.call(b, function (x) { return ("0" + x.toString(16)).slice(-2); }).join("");
+    return h.slice(0,8)+"-"+h.slice(8,12)+"-"+h.slice(12,16)+"-"+h.slice(16,20)+"-"+h.slice(20);
+  }
+
+  // ---- Estado del GPS (no solicita permiso; solo informa) ----
+  function setGps(text, state) { $("gps").textContent = text; $("dot").className = "dot " + (state || ""); }
+  function refreshGps() {
+    if (!window.isSecureContext) return setGps("No disponible (requiere HTTPS)", "bad");
+    if (!("geolocation" in navigator)) return setGps("No disponible", "bad");
+    if (navigator.permissions && navigator.permissions.query) {
+      navigator.permissions.query({ name: "geolocation" }).then(function (s) {
+        var apply = function () {
+          if (s.state === "denied") setGps("No disponible (permiso bloqueado)", "bad");
+          else setGps("Disponible", "ok");
+        };
+        apply(); s.onchange = apply;
+      }).catch(function () { setGps("Disponible", "ok"); });
+    } else { setGps("Disponible", "ok"); }
+  }
+
+  // ---- Lectura GPS: se observa hasta lograr la precisión exigida o agotar el tiempo ----
+  function readPosition(maxAcc, budgetMs) {
+    return new Promise(function (resolve, reject) {
+      var best = null, done = false, watchId = null;
+      function finish(ok, val) {
+        if (done) return; done = true;
+        if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+        clearTimeout(timer); ok ? resolve(val) : reject(val);
+      }
+      var timer = setTimeout(function () { best ? finish(true, best) : finish(false, "timeout"); }, budgetMs);
+      watchId = navigator.geolocation.watchPosition(function (p) {
+        if (!best || p.coords.accuracy < best.coords.accuracy) best = p;
+        if (p.coords.accuracy <= maxAcc) return finish(true, best);
+        showMsg("Mejorando precisión del GPS… (±" + Math.round(p.coords.accuracy) + " m)", "info");
+      }, function (err) {
+        if (best && err.code !== 1) return finish(true, best);
+        finish(false, err.code === 1 ? "denied" : err.code === 3 ? "timeout" : "unavailable");
+      }, { enableHighAccuracy: true, maximumAge: 0, timeout: budgetMs });
+    });
+  }
+
+  function release() {
+    pending = null; clearTimeout(pendingTimer); lock(false);
+  }
+
+  async function go(action) {
+    if (pending) return;                       // bloquea doble clic
+    var pin = (pinEl.value || "").trim();
+    if (!/^\d{6,12}$/.test(pin)) { showMsg("Ingresa tu PIN personal (solo números).", "err"); pinEl.focus(); return; }
+    var rid = uuid();
+    pending = rid; lock(true);
+    showMsg("Obteniendo tu ubicación… acepta el permiso si el navegador lo solicita.", "info");
+    // Si el servidor no responde, se vuelve a habilitar (el servidor es idempotente por request_id).
+    pendingTimer = setTimeout(function () {
+      release(); showMsg("Sin respuesta del servidor. Verifica tu conexión y revisa si el movimiento quedó registrado antes de reintentar.", "err");
+    }, 60000);
+
+    var payload = { request_id: rid, action: action, pin: pin };
+    if (!window.isSecureContext) payload.error = "insecure";
+    else if (!("geolocation" in navigator)) payload.error = "unsupported";
+    else {
+      try {
+        var p = await readPosition(maxAccuracy, 25000);
+        payload.lat = p.coords.latitude; payload.lon = p.coords.longitude; payload.accuracy = p.coords.accuracy;
+      } catch (e) { payload.error = String(e); }
+    }
+    showMsg("Validando…", "info");
+    setValue(payload);
+  }
+  btnIn.addEventListener("click",  function () { go("in"); });
+  btnOut.addEventListener("click", function () { go("out"); });
+  pinEl.addEventListener("input", function () { pinEl.value = pinEl.value.replace(/\D/g, ""); });
+
+  // ---- Mensajes desde Streamlit ----
+  window.addEventListener("message", function (ev) {
+    var d = ev.data;
+    if (!d || d.type !== "streamlit:render") return;
+    var a = d.args || {};
+    if (typeof a.max_accuracy === "number") maxAccuracy = a.max_accuracy;
+    if (resetToken === null) resetToken = a.reset_token;
+    else if (a.reset_token !== resetToken) { resetToken = a.reset_token; pinEl.value = ""; }
+    if (pending && a.ack === pending) {          // el servidor ya respondió esta solicitud
+      release(); showMsg("", "");
+      setValue(null);                           // borra el PIN del estado del componente en el servidor
+    }
+    fitHeight();
+  });
+
+  refreshGps();
+  post("streamlit:componentReady", { apiVersion: 1 });
+  fitHeight();
+})();
+</script>
+</body>
+</html>
