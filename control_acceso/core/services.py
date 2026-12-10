@@ -4,7 +4,9 @@ from __future__ import annotations
 import streamlit as st
 
 from core.config import ConfigError, Settings, settings_from_mapping
-from core.repository import SupabaseRepository
+from core.repository import RepositoryError
+from core.security import hash_password, password_problems
+from core.sqlite_repository import SqliteRepository
 
 
 def _secrets_as_dict() -> dict:
@@ -20,16 +22,33 @@ def get_settings() -> Settings:
 
 
 @st.cache_resource(show_spinner=False)
-def get_repository() -> SupabaseRepository:
-    return SupabaseRepository(get_settings())
+def get_repository() -> SqliteRepository:
+    settings = get_settings()
+    repo = SqliteRepository(settings.db_path)
+    _bootstrap_admin(repo, settings)
+    return repo
 
 
-def load_or_stop() -> tuple[Settings, SupabaseRepository]:
+def _bootstrap_admin(repo: SqliteRepository, settings: Settings) -> None:
+    """Crea el primer administrador desde los secretos si todavía no existe ninguno.
+
+    Necesario en hospedajes sin disco persistente (la BD puede reiniciarse vacía)."""
+    user, password = settings.bootstrap_admin_user, settings.bootstrap_admin_password
+    if not user or not password or repo.count_admins() > 0:
+        return
+    if password_problems(password):
+        raise ConfigError("admin.password es débil: " + " ".join(password_problems(password)))
+    repo.create_admin(user, hash_password(password))
+
+
+def load_or_stop() -> tuple[Settings, SqliteRepository]:
     """Devuelve (settings, repo) o muestra un error de configuración y detiene la página."""
     try:
         return get_settings(), get_repository()
     except ConfigError as exc:
-        st.error(f"Configuración incompleta: {exc} Consulta el README (paso 3).")
+        st.error(f"Configuración incompleta: {exc} Consulta el README (paso 2).")
+    except RepositoryError as exc:
+        st.error(f"No se pudo abrir la base de datos: {exc}")
     except Exception:
         st.error("No se pudo leer la configuración. Revisa `secrets.toml` / los secretos de Streamlit Cloud.")
     st.stop()

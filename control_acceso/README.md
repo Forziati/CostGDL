@@ -1,7 +1,7 @@
 # Control de acceso y asistencia con PIN y geolocalización
 
 Aplicación web (optimizada para celular) para registrar entradas y salidas del personal de una obra.
-**Streamlit + Supabase (PostgreSQL) + geolocalización del navegador**, con geocerca validada en el servidor.
+**Streamlit + SQLite (sin servicios externos) + geolocalización del navegador**, con geocerca validada en el servidor.
 
 ```
 control_acceso/
@@ -14,10 +14,11 @@ control_acceso/
 │   ├── attendance.py           # flujo de validación y registro (sin dependencias de UI)
 │   ├── security.py             # hash de PIN (PBKDF2+pepper), contraseñas (scrypt), PIN aleatorios
 │   ├── admin_auth.py           # login de admin, bloqueo por intentos, caducidad de sesión
-│   ├── repository.py           # acceso a Supabase
+│   ├── sqlite_repository.py    # acceso a datos (SQLite) y copias de seguridad
+│   ├── repository.py           # excepciones y contrato del repositorio
 │   ├── workers.py / exports.py / timeutil.py / config.py / services.py / geo_component.py
 ├── scripts/create_admin.py     # crea el primer administrador
-├── database.sql                # tablas, restricciones, índices, RLS y funciones
+├── database.sql                # esquema SQLite (se aplica solo al iniciar)
 ├── tests/                      # pruebas (pytest)
 ├── requirements.txt, requirements-dev.txt
 └── .streamlit/config.toml, .streamlit/secrets.toml.example
@@ -30,7 +31,7 @@ control_acceso/
    Python **no** accede al GPS: el componente envía latitud, longitud y precisión al servidor de Streamlit.
    El componente espera hasta ~25 s a que el GPS alcance la precisión exigida; si no, entrega la mejor lectura y el servidor decide.
 3. El servidor valida, en este orden: límite de intentos → PIN → trabajador activo → precisión GPS → **geocerca (Haversine)** →
-   registro atómico en la base de datos. La hora la pone el servidor de BD (UTC) y se muestra en `America/Mexico_City`.
+   registro atómico en la base de datos (transacción `BEGIN IMMEDIATE`). La hora la pone el servidor de BD (UTC) y se muestra en `America/Mexico_City`.
 4. Los intentos rechazados (fuera de geocerca, precisión insuficiente, PIN incorrecto, secuencia inválida) van a `audit_logs`
    y **no cuentan como asistencia**.
 
@@ -47,25 +48,29 @@ control_acceso/
   Un atacante puede intentar bloquear el acceso a propósito (compromiso asumido; el administrador puede ajustar los límites).
 - Un PIN enviado queda un instante en el estado del componente del servidor; el componente lo borra en cuanto el servidor responde.
 
+## ⚠️ Persistencia de datos (léelo antes de desplegar)
+Los datos viven en un archivo SQLite (`data/control_acceso.db`). **Streamlit Community Cloud no tiene disco persistente:
+el archivo se borra cuando la app se reinicia, se duerme tras inactividad o se vuelve a desplegar** (se pierden trabajadores,
+PIN e historial). Opciones:
+- **Prueba / demostración:** Community Cloud sirve, descargando copias con frecuencia (**Configuración → Copia de seguridad**) y
+  restaurándolas cuando haga falta. El administrador inicial se recrea solo desde los secretos.
+- **Uso real:** hospédala donde exista disco persistente (un VPS, Railway/Render/Fly con volumen, o tu propia PC/servidor con HTTPS)
+  y apunta `[database] path` a ese disco.
+
 ## Pasos de instalación
 
-### 1. Crear el proyecto en Supabase
-1. Entra en <https://supabase.com> → **New project** (elige región cercana y una contraseña de base de datos fuerte).
-2. Cuando termine de crearse: **Project Settings → API**. Anota la **Project URL** y la clave **`service_role`**
-   (no uses la `anon`; la `service_role` **jamás** debe ir al navegador ni a GitHub).
+### 1. (No hay base de datos externa que crear)
+La app crea la base de datos SQLite y aplica `database.sql` sola la primera vez.
 
-### 2. Ejecutar el SQL
-**SQL Editor → New query**, pega todo `database.sql` y pulsa **Run**. Es idempotente (puedes repetirlo).
-Activa Row Level Security sin políticas en todas las tablas: las claves públicas no pueden leer nada; solo el servidor con `service_role`.
-
-### 3. Configurar credenciales y secretos
+### 2. Configurar secretos
 ```bash
 cp .streamlit/secrets.toml.example .streamlit/secrets.toml
 python -c "import secrets; print(secrets.token_urlsafe(48))"   # úsalo como pin_pepper
 ```
-Edita `.streamlit/secrets.toml` con la URL, la `service_key` y el `pin_pepper`. Guarda el `pin_pepper` en un gestor de contraseñas.
+Edita `.streamlit/secrets.toml`: el `pin_pepper` y la sección `[admin]` (usuario y contraseña del primer administrador, mín. 12
+caracteres con mayúsculas, minúsculas y número). Guarda el `pin_pepper` en un gestor de contraseñas.
 
-### 4. Ejecutar localmente
+### 3. Ejecutar localmente
 ```bash
 python -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
@@ -73,43 +78,37 @@ streamlit run app.py
 ```
 Trabajadores: <http://localhost:8501> · Administración: <http://localhost:8501/admin>
 
-### 5. Subir a GitHub sin secretos
-`.gitignore` ya excluye `.streamlit/secrets.toml`. Verifica antes de subir:
+### 4. Subir a GitHub sin secretos
+`.gitignore` ya excluye `.streamlit/secrets.toml` y los archivos `*.db`. Verifica antes de subir:
 ```bash
-git status            # secrets.toml NO debe aparecer
+git status            # secrets.toml y data/ NO deben aparecer
 git add . && git commit -m "Control de acceso" && git push
 ```
-Si alguna vez subiste una clave por error, **rótala** en Supabase (Settings → API) y cambia el `pin_pepper` solo si también se filtró.
 
-### 6. Publicar en Streamlit Community Cloud
-1. <https://share.streamlit.io> → **New app** → elige tu repositorio y rama.
+### 5. Publicar en Streamlit Community Cloud
+1. <https://share.streamlit.io> → **Create app** → tu repositorio y rama.
 2. **Main file path**: `app.py` (o `control_acceso/app.py` si esta carpeta está dentro de un repositorio mayor).
-3. **Advanced settings → Secrets**: pega el contenido de tu `secrets.toml`. → **Deploy**.
+3. **Advanced settings → Secrets**: pega el contenido de tu `secrets.toml` → **Deploy**.
 
-> **Recomendado:** publica esta carpeta como un **repositorio propio**. Streamlit Cloud lee `.streamlit/config.toml` de la **raíz del repositorio**;
-> en un monorepo ese tema no se aplica (la app incluye CSS propio, así que se ve bien igualmente) y `requirements.txt` se toma de la carpeta
-> del archivo principal si existe (comprueba el log de despliegue).
+> **Recomendado:** publica esta carpeta como un **repositorio propio**. Streamlit Cloud lee `.streamlit/config.toml` de la raíz del
+> repositorio; en un monorepo ese tema no se aplica (la app incluye CSS propio y se ve bien igualmente).
 
-### 7. Configurar el primer administrador
-Con `secrets.toml` ya configurado en tu equipo (ver paso 3) y el SQL ejecutado:
-```bash
-python scripts/create_admin.py miusuario
-```
-Pide la contraseña de forma interactiva (mín. 12 caracteres, mayúsculas/minúsculas y número) y guarda solo su hash (scrypt con sal propia).
-Para cambiarla más adelante: `--reset`, o desde **Configuración → Cambiar mi contraseña**. Tras 5 fallos la cuenta se bloquea 15 min;
-la sesión caduca a los 30 min de inactividad y a las 8 h como máximo.
+### 6. Primer administrador
+Se crea solo al iniciar, con el usuario y contraseña de `[admin]` en los secretos (si todavía no existe ningún administrador).
+Alternativa local: `python scripts/create_admin.py miusuario` (o `--reset` para cambiar una contraseña).
+Tras 5 fallos la cuenta se bloquea 15 min; la sesión caduca a los 30 min de inactividad y a las 8 h como máximo.
+Cambia la contraseña desde **Configuración → Cambiar mi contraseña** (recuerda que si la base se reinicia vacía, vuelve a valer la de los secretos).
 
-### 8. Cargar trabajadores
+### 7. Cargar trabajadores
 En `/admin` → **Trabajadores**: alta individual o **carga masiva CSV** (columnas `nombre, empresa, puesto`).
 Los PIN se generan automáticamente y se muestran **una sola vez** (con descarga en CSV): entrégalos en privado.
 Desde ahí también puedes editar, desactivar/activar y **restablecer PIN** (invalida el anterior).
 
-### 9. Configurar la geocerca
+### 8. Configurar la geocerca
 `/admin` → **Configuración**: nombre del proyecto, latitud/longitud del centro (en Google Maps: clic derecho → copiar coordenadas),
-radio autorizado (p. ej. 300 m) y precisión GPS máxima aceptable (p. ej. 50 m). Para que un solo registro funcione bajo techo o con mala señal,
-sube la tolerancia con criterio: cuanto mayor, menos fiable es la verificación.
+radio autorizado (p. ej. 300 m) y precisión GPS máxima aceptable (p. ej. 50 m). Cuanto mayor la tolerancia, menos fiable la verificación.
 
-### 10. Probar desde un celular
+### 9. Probar desde un celular
 1. Abre la URL de tu app en el teléfono (HTTPS). El estado del GPS debe decir **Disponible**.
 2. Con un PIN de prueba, toca **REGISTRAR ENTRADA** y acepta el permiso de ubicación. Debe confirmar con la hora local.
 3. Prueba además: salida; segunda entrada seguida (debe rechazarse); PIN erróneo; negar el permiso; y, estando lejos de la obra, el mensaje
@@ -118,8 +117,8 @@ sube la tolerancia con criterio: cuanto mayor, menos fiable es la verificación.
 Si el permiso de ubicación quedó bloqueado: candado junto a la dirección → Permisos → Ubicación → Permitir.
 
 ## Consistencia, duplicados y privacidad
-- **Sin entradas dobles / salidas sin entrada**: un *trigger* en PostgreSQL bloquea la fila del trabajador y verifica la secuencia antes de cada
-  inserción, así que ni dos peticiones simultáneas pueden saltarse la regla. Los turnos que cruzan la medianoche funcionan porque la regla no depende de la fecha.
+- **Sin entradas dobles / salidas sin entrada**: cada registro se hace dentro de una transacción `BEGIN IMMEDIATE` de SQLite que serializa a los escritores y
+  verifica la secuencia, así que ni dos peticiones simultáneas pueden saltarse la regla. Los turnos que cruzan la medianoche funcionan porque la regla no depende de la fecha.
 - **Doble clic / reintentos**: cada pulsación genera un `request_id` único (índice único en la BD); repetirlo devuelve el mismo registro. Los botones se bloquean hasta recibir respuesta.
 - **Asistencia inmutable**: no se puede editar ni borrar desde la aplicación. Un turno olvidado se cierra desde **Asistencia → Entradas sin salida** (queda marcado «Cierre manual» y auditado).
 - **Minimización**: en auditoría las coordenadas de rechazos se guardan redondeadas (~110 m); la IP no se guarda (solo una huella HMAC);
@@ -136,13 +135,12 @@ entrada/salida (duplicados, idempotencia, errores GPS, caída de BD), login de a
 
 ### Qué se probó realmente y qué no
 Probado en el entorno de desarrollo:
-- ✅ Pruebas unitarias (pytest) de la lógica.
-- ✅ `database.sql` ejecutado dos veces en PostgreSQL 16 local: restricciones, trigger de secuencia, idempotencia, inmutabilidad, purga y
-  **20 registros simultáneos del mismo trabajador → 1 aceptado y 19 rechazados**.
-- ✅ La app real de Streamlit en Chromium con geolocalización simulada (permiso concedido/denegado, precisión mala, fuera de geocerca, PIN malo,
-  doble entrada) y el panel de administración (login, 5 pestañas) usando un repositorio en memoria.
-- ✅ Las consultas de `repository.py` se generan bien con el cliente real `supabase-py` (verificado contra un transporte simulado).
+- ✅ Pruebas unitarias (pytest), incluido el repositorio SQLite real: secuencia entrada/salida, idempotencia, inmutabilidad,
+  purga, copias de seguridad y **12 registros simultáneos (hilos) del mismo trabajador → 1 aceptado y 11 rechazados**.
+- ✅ La app real de Streamlit + SQLite en Chromium con GPS simulado: administrador creado desde secretos, alta de trabajador
+  desde el panel, y entrada / entrada duplicada / salida desde la pantalla del trabajador; además permiso denegado, precisión mala,
+  fuera de geocerca y PIN erróneo.
 
-**No** probado (requiere tus credenciales o dispositivos): conexión contra un proyecto Supabase real, despliegue en Streamlit Community Cloud,
-GPS real en teléfonos (iOS Safari / Android Chrome), y que Community Cloud envíe `X-Forwarded-For` (si no lo envía, el límite por cliente
-se aplica por sesión y sigue vigente el límite global). Haz la prueba del paso 10 antes de usarlo en producción.
+**No** probado (requiere tus dispositivos o cuentas): despliegue en Streamlit Community Cloud, GPS real en teléfonos
+(iOS Safari / Android Chrome), y que Community Cloud envíe `X-Forwarded-For` (si no, el límite por cliente se aplica por sesión y
+sigue el límite global). Haz la prueba del paso 9 antes de usarlo en producción.

@@ -23,6 +23,7 @@ AUDIT_LABELS = {
     "project_updated": "Configuración editada",
     "manual_exit": "Salida manual",
     "location_purge": "Purga de coordenadas",
+    "backup_restored": "Copia de seguridad restaurada",
 }
 
 STATUS_LABELS = {"valid": "Válido", "manual": "Cierre manual (admin)"}

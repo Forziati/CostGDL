@@ -1,4 +1,4 @@
-"""Repositorio en memoria que reproduce las reglas del SQL (para probar la lógica sin Supabase)."""
+"""Repositorio en memoria que reproduce las reglas de la BD (para probar la lógica)."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -8,7 +8,7 @@ from core.repository import DuplicatePinError, RepositoryError
 from core.security import hash_pin
 
 PEPPER = "p" * 40
-SETTINGS = Settings("https://x.supabase.co", "key", PEPPER)
+SETTINGS = Settings(PEPPER)
 SITE = {"id": 1, "name": "Obra Norte", "latitude": 19.432608, "longitude": -99.133209,
         "allowed_radius_m": 300, "max_gps_accuracy_m": 50, "location_retention_days": 90, "active": True}
 

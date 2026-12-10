@@ -1,6 +1,7 @@
 """Crea (o restablece la contraseña de) un administrador.
 
-Uso (desde la carpeta del proyecto, con .streamlit/secrets.toml configurado):
+Uso (desde la carpeta del proyecto, con .streamlit/secrets.toml configurado).
+Solo hace falta si NO usas la sección [admin] de los secretos:
     python scripts/create_admin.py <usuario>
     python scripts/create_admin.py <usuario> --reset      # cambia la contraseña de uno existente
 
@@ -17,7 +18,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from core.config import ConfigError, load_settings_from_file  # noqa: E402
-from core.repository import RepositoryError, SupabaseRepository  # noqa: E402
+from core.repository import RepositoryError  # noqa: E402
+from core.sqlite_repository import SqliteRepository  # noqa: E402
 from core.security import hash_password, password_problems  # noqa: E402
 
 
@@ -32,9 +34,9 @@ def main() -> int:
         print("Usuario inválido (usa 3-40 caracteres: a-z, 0-9, . _ -).")
         return 2
     try:
-        repo = SupabaseRepository(load_settings_from_file())
-    except ConfigError as exc:
-        print(f"Configuración incompleta: {exc}")
+        repo = SqliteRepository(load_settings_from_file().db_path)
+    except (ConfigError, RepositoryError) as exc:
+        print(f"Error: {exc}")
         return 2
 
     password = getpass.getpass("Contraseña (mín. 12 caracteres): ")
@@ -59,7 +61,7 @@ def main() -> int:
             repo.create_admin(username, hash_password(password))
             print(f"Administrador «{username}» creado. Entra en /admin de tu app.")
     except RepositoryError as exc:
-        print(f"Error de base de datos: {exc} ¿Ejecutaste database.sql y revisaste la service_key?")
+        print(f"Error de base de datos: {exc} ")
         return 1
     return 0
 

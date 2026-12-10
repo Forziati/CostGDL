@@ -401,6 +401,21 @@ def _config(repo, session) -> None:
         st.success(f"Listo: {res.get('attendance_rows', 0)} registros de asistencia y "
                    f"{res.get('audit_rows', 0)} de auditoría sin coordenadas.")
 
+    st.markdown("#### Copia de seguridad")
+    st.caption("Los datos viven en un archivo SQLite. En hospedajes sin disco persistente (p. ej. Streamlit "
+               "Community Cloud) **se pierden al reiniciar o volver a desplegar**: descarga copias con frecuencia.")
+    st.download_button("⬇️ Descargar copia de seguridad (.db)", repo.export_backup(),
+                       f"control_acceso_{local_today():%Y%m%d}.db", "application/octet-stream")
+    up = st.file_uploader("Restaurar desde una copia (.db) — reemplaza TODOS los datos actuales", type=["db"], key="restore")
+    if up is not None and st.checkbox("Entiendo que esto sobrescribe los datos actuales"):
+        if st.button("Restaurar copia", type="primary"):
+            try:
+                repo.restore_backup(up.getvalue())
+                repo.log_audit("backup_restored", actor=actor)
+                st.success("Copia restaurada. Vuelve a iniciar sesión si tu usuario no existía en ella.")
+            except RepositoryError as exc:
+                st.error(str(exc))
+
     with st.expander("🔒 Cambiar mi contraseña"):
         with st.form("pw", clear_on_submit=True):
             cur = st.text_input("Contraseña actual", type="password")
