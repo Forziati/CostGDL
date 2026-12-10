@@ -68,7 +68,9 @@ CSS = """
 <style>
   :root { --navy:#0B2545; --green:#1B9E5A; }
   [data-testid="stSidebar"], [data-testid="stSidebarCollapsedControl"], [data-testid="stSidebarNav"],
-  footer, #MainMenu { display:none !important; }
+  footer, #MainMenu, [data-testid="stHeader"], [data-testid="stToolbar"],
+  [data-testid="stAppDeployButton"], [data-testid="stDecoration"], .viewerBadge_container__r5tak
+  { display:none !important; }   /* oculta Share / GitHub / editar del hospedaje */
   .block-container { padding-top: 2rem; }
   h1, h2, h3 { color: var(--navy); }
   .acc-title { text-align:center; font-weight:800; letter-spacing:.06em; color:var(--navy);
