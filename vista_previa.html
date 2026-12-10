@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vista previa · Control de acceso</title>
+<style>
+  :root { --navy:#0B2545; --navy2:#13315C; --green:#1B9E5A; --green-d:#13804A; --line:#D5DCE6; --muted:#5B6B80; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; padding:0; background:transparent; font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color:var(--navy); }
+  .wrap { max-width: 520px; margin: 0 auto; padding: 4px 4px 8px; }
+  label { display:block; font-weight:700; font-size:1.05rem; margin: 6px 0 8px; }
+  input#pin {
+    width:100%; font-size:2rem; letter-spacing:.45em; text-align:center; padding:14px 10px;
+    border:2px solid var(--line); border-radius:14px; background:#fff; color:var(--navy);
+  }
+  input#pin:focus { outline:none; border-color:var(--navy2); box-shadow:0 0 0 3px rgba(19,49,92,.18); }
+  .btn {
+    display:block; width:100%; min-height:76px; margin-top:14px; border:0; border-radius:16px;
+    font-size:1.35rem; font-weight:800; letter-spacing:.03em; color:#fff; cursor:pointer;
+    -webkit-tap-highlight-color: transparent; touch-action: manipulation;
+  }
+  .btn.in  { background:var(--green); }
+  .btn.in:active:not(:disabled)  { background:var(--green-d); }
+  .btn.out { background:var(--navy); }
+  .btn.out:active:not(:disabled) { background:var(--navy2); }
+  .btn:disabled { opacity:.55; cursor:not-allowed; }
+  .gps { margin-top:16px; font-size:1.02rem; color:var(--muted); display:flex; align-items:center; gap:8px; }
+  .dot { width:12px; height:12px; border-radius:50%; background:#9AA7B8; flex:none; }
+  .dot.ok { background:var(--green); } .dot.bad { background:#C0392B; }
+  .gps b { color:var(--navy); }
+  #msg { margin-top:8px; min-height:0; font-size:1rem; font-weight:600; }
+  #msg.info { color:var(--navy2); } #msg.err { color:#B03A2E; }
+
+  body { background:#fff; }
+  .page { max-width:520px; margin:0 auto; padding:28px 16px; }
+  .acc-title { text-align:center; font-weight:800; letter-spacing:.06em; color:#0B2545; font-size:1.9rem; margin:0 0 .2rem; }
+  .acc-project { text-align:center; color:#33475f; font-size:1.1rem; margin-bottom:1rem; }
+  .alert { margin-top:14px; padding:14px 16px; border-radius:10px; font-size:1.05rem; }
+  .alert.success { background:#E8F6EE; color:#0F5E36; } .alert.error { background:#FDECEC; color:#9B2C2C; }
+  .alert.warning { background:#FFF6E0; color:#7A5600; }
+  .demo { margin-top:28px; padding:12px; border:1px dashed #9AA7B8; border-radius:10px; color:#5B6B80; font-size:.9rem; }
+</style></head><body>
+<div class="page">
+  <div class="acc-title">CONTROL DE ACCESO</div>
+  <div class="acc-project">Proyecto: <b>Proyecto de construcción</b></div>
+  <div class="wrap">
+  <label for="pin">PIN personal</label>
+  <input id="pin" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="one-time-code"
+         maxlength="12" placeholder="••••••••" aria-label="PIN personal">
+  <button id="btn-in"  class="btn in"  type="button">REGISTRAR ENTRADA</button>
+  <button id="btn-out" class="btn out" type="button">REGISTRAR SALIDA</button>
+  <div class="gps"><span id="dot" class="dot"></span><span>Estado del GPS: <b id="gps">Comprobando…</b></span></div>
+  <div id="msg" role="status" aria-live="polite"></div>
+</div>
+  <div id="result"></div>
+  <div class="demo"><b>Vista previa sin servidor.</b> Los botones simulan la respuesta según el PIN:<br>
+    <code>12345678</code> → registro correcto · <code>00000000</code> → PIN incorrecto ·
+    <code>22222222</code> → fuera de la geocerca · <code>33333333</code> → precisión GPS insuficiente · cualquier otro → entrada ya abierta.</div>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+$("gps").textContent = "Disponible"; $("dot").className = "dot ok";
+$("pin").addEventListener("input", e => e.target.value = e.target.value.replace(/\D/g, ""));
+const out = {
+  "12345678": ["success", a => (a === "in" ? "Entrada" : "Salida") + " registrada a las " + new Date().toLocaleTimeString("es-MX") + ". Juan Pérez."],
+  "00000000": ["error", () => "PIN incorrecto."],
+  "22222222": ["error", () => "Registro rechazado. Te encontrás fuera del área autorizada del proyecto."],
+  "33333333": ["warning", () => "Precisión del GPS insuficiente (±120 m; se requiere ±50 m o mejor). Sal a un lugar abierto, espera unos segundos y presiona el botón de nuevo. No se registró asistencia."]
+};
+function go(a) {
+  const pin = $("pin").value.trim();
+  if (!/^\d{6,12}$/.test(pin)) { $("msg").textContent = "Ingresa tu PIN personal (solo números)."; $("msg").className = "err"; return; }
+  $("btn-in").disabled = $("btn-out").disabled = true; $("result").innerHTML = "";
+  $("msg").textContent = "Obteniendo tu ubicación…"; $("msg").className = "info";
+  setTimeout(() => {
+    const [lvl, fn] = out[pin] || ["warning", () => "Ya tienes una entrada abierta. Registra primero tu salida."];
+    $("result").innerHTML = '<div class="alert ' + lvl + '">' + fn(a) + '</div>';
+    $("msg").textContent = ""; $("btn-in").disabled = $("btn-out").disabled = false;
+  }, 1200);
+}
+$("btn-in").onclick = () => go("in"); $("btn-out").onclick = () => go("out");
+</script></body></html>
